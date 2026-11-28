@@ -2,24 +2,43 @@ services:
   - type: web
     name: discord-bot
     runtime: python
+    # Without this a Blueprint creates a paid "starter" instance
+    plan: free
     buildCommand: pip install -r requirements.txt
     startCommand: python main.py
+    healthCheckPath: /health
+    # Deploy only after CI is green on master
+    autoDeployTrigger: checksPass
+    # Documentation, tests and editor files never trigger a deploy
+    buildFilter:
+      ignoredPaths:
+        - "**/*.md"
+        - readme_assets/**
+        - tests/**
+        - .github/**
+        - .idea/**
+        - requirements-dev.txt
+        - pyproject.toml
     envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.10
+      - key: TIMEZONE
+        value: Europe/Sarajevo
       - key: DISCORD_TOKEN
+        sync: false
+      - key: SERVER_ID
+        sync: false
+      - key: DISCORD_ISSUE_CHANNEL_ID
+        sync: false
+      - key: DISCORD_STATS_CHANNEL_ID
         sync: false
       - key: GITHUB_TOKEN
         sync: false
       - key: GITHUB_USERNAME
         sync: false
+      - key: GITHUB_WEBHOOK_SECRET
+        sync: false
       - key: SUPABASE_URL
         sync: false
       - key: SUPABASE_KEY
-        sync: false
-      - key: DISCORD_CHANNEL_ID
-        sync: false
-      - key: DISCORD_STATS_CHANNEL_ID
-        sync: false
-      - key: GITHUB_WEBHOOK_SECRET
-        sync: false
-      - key: GUILD_ID
         sync: false

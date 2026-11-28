@@ -1,57 +1,30 @@
+import asyncio
+from datetime import datetime
+
 import discord
-import requests
 from discord import app_commands
 from discord.ext import commands
-from supabase import create_client
 
-from config import *
+from cogs.common import label_autocomplete, repo_autocomplete
+from services import issue_actions
+from ui import embeds, views
 
-supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
 
-
-def detect_labels(text: str) -> list[str]:
-    text_lower = text.lower()
+async def open_issue_autocomplete(interaction: discord.Interaction, current: str) -> list[app_commands.Choice[int]]:
+    repo = getattr(interaction.namespace, "repo", None)
+    if not repo:
+        return []
+    issues = await asyncio.to_thread(interaction.client.storage.open_issues, repo)
     return [
-        label for label, keywords in LABEL_KEYWORDS.items()
-        if any(kw in text_lower for kw in keywords)
-    ]
-
-
-def create_github_issue(repo: str, title: str, labels: list[str], description: str = None) -> dict:
-    url = f"{GITHUB_API}/repos/{GITHUB_USERNAME}/{repo}/issues"
-    headers = {
-        "Authorization": f"Bearer {GITHUB_TOKEN}",
-        "Accept": "application/vnd.github+json",
-    }
-    payload = {
-        "title": title,
-        "labels": labels,
-        "assignees": [GITHUB_USERNAME],
-    }
-    if description:
-        payload["body"] = description
-
-    response = requests.post(url, json=payload, headers=headers)
-    response.raise_for_status()
-    return response.json()
-
-
-async def repo_autocomplete(interaction: discord.Interaction, current: str):
-    result = supabase.table("repos").select("name").execute()
-    return [
-        app_commands.Choice(name=r["name"], value=r["name"])
-        for r in result.data
-        if current.lower() in r["name"].lower()
+        app_commands.Choice(name=embeds.clip(f"#{i['github_issue_number']} {i['title']}", 100),
+                            value=i["github_issue_number"])
+        for i in issues
+        if current.lower() in f"{i['github_issue_number']} {i['title']}".lower()
     ][:25]
 
 
-async def label_autocomplete(interaction: discord.Interaction, current: str):
-    labels = list(LABEL_KEYWORDS.keys())
-    return [
-        app_commands.Choice(name=l, value=l)
-        for l in labels
-        if current.lower() in l.lower()
-    ]
+def with_view(view) -> dict:
+    return {"view": view} if view is not None else {}
 
 
 class Issues(commands.Cog):
@@ -59,233 +32,57 @@ class Issues(commands.Cog):
         self.bot = bot
 
     @app_commands.command(name="add", description="Create a new GitHub issue")
+    @app_commands.describe(
+        repo="Repository to open the issue in",
+        title="Short title; leave it out to get a form with a description field",
+        label="Extra label",
+    )
     @app_commands.autocomplete(repo=repo_autocomplete, label=label_autocomplete)
     async def add_issue(
             self,
             interaction: discord.Interaction,
             repo: str,
-            title: str,
-            description: str,
-            label: str
+            title: str | None = None,
+            label: str | None = None,
     ):
+        if not title:
+            await interaction.response.send_modal(views.IssueForm(repo, label))
+            return
+
         await interaction.response.defer()
+        result = await issue_actions.open_issue(self.bot, repo, title, None, label, interaction.id)
+        await views.send_new_issue(interaction, repo, result)
 
-        result = supabase.table("repos").select("name").eq("name", repo).execute()
-        if not result.data:
-            await interaction.followup.send(f"❌ Repo `{repo}` not found. Use `/repos` to see available repos.")
-            return
-
-        labels = detect_labels(title)
-        if label and label not in labels:
-            labels.append(label)
-
-        try:
-            issue = create_github_issue(repo, title, labels, description)
-        except Exception as e:
-            await interaction.followup.send(f"❌ GitHub error: {e}")
-            return
-
-        supabase.table("issues").insert({
-            "discord_msg_id": str(interaction.id),
-            "repo_name": repo,
-            "github_issue_number": issue["number"],
-            "title": title,
-            "labels": labels,
-        }).execute()
-
-        label_str = f" `{'` `'.join(labels)}`" if labels else ""
-        await interaction.followup.send(
-            f"✅ Issue #{issue['number']} created in `{repo}`{label_str}\n"
-            f"🔗 {issue['html_url']}"
-        )
-
-    @app_commands.command(name="list", description="Show all open tasks")
+    @app_commands.command(name="list", description="Show all open issues")
     async def list_issues(self, interaction: discord.Interaction):
         await interaction.response.defer()
-        result = supabase.table("issues").select("*").eq("status", "open").order("created_at").execute()
-        if not result.data:
-            await interaction.followup.send("📭 No open tasks.")
-            return
+        issues = await asyncio.to_thread(self.bot.storage.open_issues)
+        embed, view = views.render_list(issues, 0)
+        await interaction.followup.send(embed=embed, **with_view(view))
 
-        lines = ["**Open tasks:**"]
-        for issue in result.data:
-            labels = f" `{'` `'.join(issue['labels'])}`" if issue["labels"] else ""
-            lines.append(f"`#{issue['github_issue_number']}` **{issue['repo_name']}** — {issue['title']}{labels}")
-
-        await interaction.followup.send("\n".join(lines))
-
-    @app_commands.command(name="done", description="Close a GitHub issue by number")
-    @app_commands.autocomplete(repo=repo_autocomplete)
+    @app_commands.command(name="done", description="Close a GitHub issue")
+    @app_commands.describe(repo="Repository of the issue", issue_number="Issue to close")
+    @app_commands.autocomplete(repo=repo_autocomplete, issue_number=open_issue_autocomplete)
     async def close_issue(self, interaction: discord.Interaction, repo: str, issue_number: int):
         await interaction.response.defer()
-        result = supabase.table("issues").select("*").eq("github_issue_number", issue_number).eq("repo_name", repo).eq(
-            "status", "open").execute()
-        if not result.data:
-            await interaction.followup.send(f"❌ Issue #{issue_number} not found in `{repo}`.")
+        result = await issue_actions.close_issue(self.bot, repo, issue_number)
+        if result is None:
+            await interaction.followup.send(embed=embeds.error(f"No open issue #{issue_number} in `{repo}`."))
             return
+        issue, closed = result
+        await interaction.followup.send(
+            embed=embeds.issue_closed(repo, issue_number, issue["title"], closed.get("html_url")))
 
-        issue = result.data[0]
-
-        url = f"{GITHUB_API}/repos/{GITHUB_USERNAME}/{repo}/issues/{issue_number}"
-        headers = {
-            "Authorization": f"Bearer {GITHUB_TOKEN}",
-            "Accept": "application/vnd.github+json",
-        }
-        requests.patch(url, json={"state": "closed"}, headers=headers)
-
-        supabase.table("issues").update({"status": "closed"}).eq("github_issue_number", issue_number).eq("repo_name",
-                                                                                                         repo).execute()
-
-        await interaction.followup.send(f"✅ Issue #{issue_number} closed — `{issue['title']}`")
-
-    @app_commands.command(name="today", description="Show tasks created today")
+    @app_commands.command(name="today", description="Show issues created today")
     async def today_issues(self, interaction: discord.Interaction):
         await interaction.response.defer()
-        from datetime import datetime, timezone
-        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        result = supabase.table("issues").select("*").gte("created_at", today).execute()
-
-        if not result.data:
-            await interaction.followup.send("📭 No tasks created today.")
+        now = datetime.now(self.bot.settings.timezone)
+        midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        issues = await asyncio.to_thread(self.bot.storage.issues_since, midnight)
+        if not issues:
+            await interaction.followup.send(embed=embeds.notice("📭 Nothing created today"))
             return
-
-        lines = ["**Tasks added today:**"]
-        for issue in result.data:
-            status = "✅" if issue["status"] == "closed" else "🔵"
-            lines.append(f"{status} `#{issue['github_issue_number']}` **{issue['repo_name']}** — {issue['title']}")
-
-        await interaction.followup.send("\n".join(lines))
-
-    @app_commands.command(name="repos", description="List all registered repos")
-    async def list_repos(self, interaction: discord.Interaction):
-        await interaction.response.defer()
-        result = supabase.table("repos").select("name, private").execute()
-        if not result.data:
-            await interaction.followup.send("📭 No repos registered. Use `/register` to add one.")
-            return
-
-        lines = ["**Available repos:**"]
-        for repo in result.data:
-            lock = "🔒" if repo["private"] else "🌐"
-            lines.append(f"{lock} `{repo['name']}`")
-
-        await interaction.followup.send("\n".join(lines))
-
-    @app_commands.command(name="register", description="Register a GitHub repo")
-    async def register_repo(self, interaction: discord.Interaction, repo: str, private: bool = False):
-        await interaction.response.defer()
-
-        # Check if repo exists on GitHub
-        url = f"{GITHUB_API}/repos/{GITHUB_USERNAME}/{repo}"
-        headers = {
-            "Authorization": f"Bearer {GITHUB_TOKEN}",
-            "Accept": "application/vnd.github+json",
-        }
-        response = requests.get(url, headers=headers)
-        if response.status_code == 404:
-            await interaction.followup.send(f"❌ Repo `{repo}` not found on GitHub.")
-            return
-
-        # Check if already registered
-        existing = supabase.table("repos").select("name").eq("name", repo).execute()
-        if existing.data:
-            await interaction.followup.send(f"⚠️ Repo `{repo}` is already registered.")
-            return
-
-        supabase.table("repos").insert({"name": repo, "private": private}).execute()
-        lock = "🔒" if private else "🌐"
-        await interaction.followup.send(f"{lock} Repo `{repo}` registered successfully.")
-
-    @app_commands.command(name="repo-info", description="Show detailed info about a repo")
-    @app_commands.autocomplete(repo=repo_autocomplete)
-    async def repo_info(self, interaction: discord.Interaction, repo: str):
-        await interaction.response.defer()
-
-        headers = {
-            "Authorization": f"Bearer {GITHUB_TOKEN}",
-            "Accept": "application/vnd.github+json",
-        }
-
-        # Fetch repo info
-        repo_response = requests.get(
-            f"{GITHUB_API}/repos/{GITHUB_USERNAME}/{repo}",
-            headers=headers,
-            timeout=5
-        )
-        if repo_response.status_code == 404:
-            await interaction.followup.send(f"❌ Repo `{repo}` not found.")
-            return
-
-        data = repo_response.json()
-
-        # Build message
-        language = data.get("language") or "N/A"
-        stars = data.get("stargazers_count", 0)
-        forks = data.get("forks_count", 0)
-        open_issues = data.get("open_issues_count", 0)
-        visibility = "🔒 Private" if data.get("private") else "🌐 Public"
-        pushed_at = data.get("pushed_at", "")[:10]
-        description = data.get("description") or "No description"
-        url = data.get("html_url")
-
-        lines = [
-            f"## 📁 `{repo}`",
-            f"> {description}",
-            f"",
-            f"**{visibility}** · 🗣️ {language} · ⭐ {stars} · 🍴 {forks} · 🐛 {open_issues} open issues",
-            f"📅 Last push: `{pushed_at}`",
-            f"🔗 {url}",
-        ]
-
-        await interaction.followup.send("\n".join(lines))
-
-    @app_commands.command(name="sync-repos", description="Sync all GitHub repos to database")
-    async def sync_repos(self, interaction: discord.Interaction):
-        await interaction.response.defer()
-
-        headers = {
-            "Authorization": f"Bearer {GITHUB_TOKEN}",
-            "Accept": "application/vnd.github+json",
-        }
-
-        # Fetch all repos from GitHub (public + private)
-        repos = []
-        page = 1
-        while True:
-            response = requests.get(
-                f"{GITHUB_API}/user/repos",
-                headers=headers,
-                params={"per_page": 100, "page": page, "affiliation": "owner"},
-                timeout=5
-            ).json()
-            if not response:
-                break
-            repos.extend(response)
-            page += 1
-
-        # Get already registered repos from Supabase
-        existing = supabase.table("repos").select("name").execute()
-        existing_names = {r["name"] for r in existing.data}
-
-        # Filter new ones
-        new_repos = [r for r in repos if r["name"] not in existing_names]
-
-        if not new_repos:
-            await interaction.followup.send("✅ All repos already synced, nothing new.")
-            return
-
-        # Insert new repos
-        supabase.table("repos").insert([
-            {"name": r["name"], "private": r["private"]}
-            for r in new_repos
-        ]).execute()
-
-        lines = [f"✅ **{len(new_repos)} new repo(s) added:**"]
-        for repo in sorted(new_repos, key=lambda r: r["name"]):
-            lock = "🔒" if repo["private"] else "🌐"
-            lines.append(f"{lock} `{repo['name']}`")
-
-        await interaction.followup.send("\n".join(lines))
+        await interaction.followup.send(embed=embeds.issue_list("📅 Created today", issues, show_status=True))
 
 
 async def setup(bot):

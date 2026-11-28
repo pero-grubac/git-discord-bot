@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+    # Documentation and editor files are not worth a CI run
+    paths-ignore:
+      - "**.md"
+      - "readme_assets/**"
+      - ".idea/**"
+      - ".gitignore"
+      - ".env.example"
+      - "LICENSE"
+  pull_request:
+    paths-ignore:
+      - "**.md"
+      - "readme_assets/**"
+      - ".idea/**"
+      - ".gitignore"
+      - ".env.example"
+      - "LICENSE"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check --output-format=github .
+
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - name: Run tests
+        run: pytest --cov --cov-report=term-missing --cov-fail-under=90
+      - name: Entry point imports
+        run: python -c "import main"
