@@ -132,7 +132,7 @@ git-discord-bot/
 │   ├── repos.py            /repos /register /sync-repos /repo-info
 │   ├── stats.py            /stats and the monthly report
 │   ├── activity.py         /streak /top-repo
-│   ├── reminders.py        /stale and the weekly reminder
+│   ├── reminders.py        /stale, the weekly reminder and the daily database keep-alive
 │   ├── help.py             /help
 │   ├── webhook.py          GitHub webhook server (Flask, own thread) and its notifications
 │   └── common.py           Shared autocomplete
@@ -204,6 +204,8 @@ A **fine-grained personal access token** with an expiry date, for *All repositor
 | Metadata | Read | Listing repositories |
 | Contents | Read | Commits for stats and streaks |
 | Issues | Read and write | `/add`, closing issues, issue stats |
+
+Without **Contents** the token can still read public repositories, so the problem only shows up as `403: Resource not accessible by personal access token` on private ones.
 
 ### 4. Create the database
 
@@ -293,6 +295,23 @@ For local testing expose port 5000 with `ngrok http 5000`, or use the Render add
 
 GitHub sends a `ping` first; the bot answers it, so the webhook shows a green tick.
 
+A personal account has no account-wide webhook, so each repository needs its own. With the [GitHub CLI](https://cli.github.com) one loop adds it to every repository you own and skips those that already have it:
+
+```bash
+OWNER=your-github-user
+URL=https://<your-host>/webhook
+SECRET=...   # the value of GITHUB_WEBHOOK_SECRET
+
+for repo in $(gh repo list "$OWNER" --source --no-archived --limit 200 --json name --jq '.[].name'); do
+  gh api "repos/$OWNER/$repo/hooks" --jq '.[].config.url' | grep -qxF "$URL" && continue
+  gh api "repos/$OWNER/$repo/hooks" -X POST -f name=web -F active=true \
+    -f 'events[]=issues' -f 'events[]=pull_request' -f 'events[]=release' -f 'events[]=workflow_run' \
+    -f "config[url]=$URL" -f 'config[content_type]=json' -f "config[secret]=$SECRET" --jq '.id'
+done
+```
+
+Run it again whenever you create a new repository.
+
 ### Tests
 
 ```bash
@@ -309,7 +328,7 @@ ruff check .                    # lint
 |------|------|---------------|
 | Bot + webhook | Render (web service) | [`render.yaml`](render.yaml) |
 | Database | Supabase | Connection values in Render |
-| Keep-alive | UptimeRobot (optional) | Pings `/health` every 5 minutes |
+| Keep-alive | UptimeRobot | Pings `/health` every 5 minutes |
 
 1. **Render** → *New → Blueprint* → pick this repository. Render reads `render.yaml` and asks for the variables from step 5.
 2. Point the GitHub webhook at `https://<service>.onrender.com/webhook`.
@@ -351,7 +370,7 @@ flowchart LR
             CHECK{Owner?}
             COGS[Cogs<br/>issues · repos · stats · activity · reminders]
             VIEWS[ui/views.py<br/>Close · menus · pagers · form]
-            TASKS[Scheduled<br/>monthly report · weekly reminder]
+            TASKS[Scheduled<br/>monthly report · weekly reminder<br/>daily database keep-alive]
         end
         HOOK[Flask thread<br/>/webhook · /health]
         ACT[services/issue_actions.py]

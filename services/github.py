@@ -1,3 +1,4 @@
+import logging
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -5,6 +6,8 @@ from datetime import UTC, datetime
 import requests
 
 from config import GITHUB_API
+
+log = logging.getLogger(__name__)
 
 
 class GitHubError(Exception):
@@ -133,8 +136,15 @@ class GitHubClient:
         params = {"author": self.username, "since": _iso(since)}
         if until:
             params["until"] = _iso(until)
-        # 409 = empty repository, 404 = repository gone since it was listed
-        raw = self._paginate(f"/repos/{self.username}/{repo}/commits", params, ok=(404, 409))
+        try:
+            # 409 = empty repository, 404 = repository gone since it was listed
+            raw = self._paginate(f"/repos/{self.username}/{repo}/commits", params, ok=(404, 409))
+        except GitHubError as e:
+            if e.status != 403:
+                raise
+            # One repository the token cannot read must not sink a whole report
+            log.warning("Commits of %s skipped: %s. Does the token have Contents: Read?", repo, e)
+            return []
         return [
             Commit(
                 repo=repo,

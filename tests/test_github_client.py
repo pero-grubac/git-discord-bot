@@ -108,6 +108,22 @@ def test_empty_or_missing_repo_has_no_commits(gh, status):
 
 
 @responses.activate
+def test_repo_the_token_cannot_read_is_skipped_and_logged(gh, caplog):
+    responses.get(f"{API}/repos/octo/secret/commits", status=403,
+                  json={"message": "Resource not accessible by personal access token"})
+    assert gh.list_commits("secret", SINCE) == []
+    assert "Commits of secret skipped" in caplog.text
+    assert "Contents: Read" in caplog.text
+
+
+@responses.activate
+def test_other_commit_errors_still_raise(gh):
+    responses.get(f"{API}/repos/octo/api/commits", status=401, json={"message": "Bad credentials"})
+    with pytest.raises(GitHubError, match="401"):
+        gh.list_commits("api", SINCE)
+
+
+@responses.activate
 def test_commits_by_repo_skips_repos_without_recent_pushes(gh):
     responses.get(f"{API}/user/repos", json=[
         {"name": "active", "pushed_at": "2026-10-10T00:00:00Z"},
