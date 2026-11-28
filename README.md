@@ -8,7 +8,7 @@
 ![Flask](https://img.shields.io/badge/Flask-3.1-000000?logo=flask&logoColor=white)
 ![Supabase](https://img.shields.io/badge/Supabase-PostgreSQL-3FCF8E?logo=supabase&logoColor=white)
 ![Render](https://img.shields.io/badge/Render-Deployed-46E3B7?logo=render&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-235_passing-2EA44F?logo=pytest&logoColor=white)
+![Tests](https://img.shields.io/badge/tests-237_passing-2EA44F?logo=pytest&logoColor=white)
 ![Coverage](https://img.shields.io/badge/coverage-99%25-2EA44F?logo=pytest&logoColor=white)
 
 **GitHub issues, activity reports and notifications, managed from one Discord server with slash commands, buttons and forms.**
@@ -151,7 +151,7 @@ git-discord-bot/
 ├── ui/
 │   ├── embeds.py           Every card the bot sends
 │   └── views.py            Buttons, menus, pagers and the issue form
-├── tests/                  235 tests, no network needed
+├── tests/                  237 tests, no network needed
 ├── .github/workflows/ci.yml
 ├── render.yaml             Render Blueprint
 └── pyproject.toml          Ruff, pytest and coverage settings
@@ -315,7 +315,7 @@ Run it again whenever you create a new repository.
 ### Tests
 
 ```bash
-pytest                          # 235 tests, a few seconds, no network
+pytest                          # 237 tests, a few seconds, no network
 pytest --cov                    # with coverage
 ruff check .                    # lint
 ```
@@ -342,7 +342,7 @@ ruff check .                    # lint
 flowchart LR
     PUSH[Push to master] --> F{Only docs,<br/>README, GIF<br/>or .idea?}
     F -- yes --> SKIP[Nothing runs]
-    F -- no --> CI[GitHub Actions<br/>Ruff + 235 tests]
+    F -- no --> CI[GitHub Actions<br/>Ruff + 237 tests]
     CI -- fail --> STOP[No deploy]
     CI -- pass --> R{Changed files<br/>outside tests/<br/>and .github/?}
     R -- no --> NODEPLOY[No deploy]
@@ -473,4 +473,4 @@ sequenceDiagram
 - **All cards in one module.** `ui/embeds.py` owns colours, wording and Discord's limits (1024 per field, 25 fields, 6000 per embed). Long lists get pages instead of being cut off.
 - **Fewer requests.** Repositories whose last push is older than the requested period are skipped, the rest are fetched in parallel, and repository names for autocomplete are cached for a minute.
 - **No privileged intents.** The bot only uses slash commands and components, so it does not ask to read message content.
-- **Errors are readable.** GitHub's own message is shown to the user ("401: Bad credentials"); anything unexpected is logged and the user gets a short notice.
+- **Errors are readable.** GitHub's own message is shown to the user ("401: Bad credentials"); anything unexpected is logged and the user gets a short notice. A repository the token may not read (`403`) is left out of `/stats`, `/streak` and `/top-repo` with a warning in the log, instead of failing the whole report.
